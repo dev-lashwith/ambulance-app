@@ -1,0 +1,11 @@
+node_modules/
+.expo/
+.next/
+dist/
+build/
+*.log
+.env
+.env.local
+apps/server/data/*.json
+apps/server/data/*.db*
+!apps/server/data/.gitkeep

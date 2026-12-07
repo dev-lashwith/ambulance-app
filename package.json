@@ -1,0 +1,16 @@
+{
+  "name": "ambulance-emergency-system",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ambulance Emergency Alert System: Expo Go Driver & Public Apps + Next.js Admin Panel + Realtime Server",
+  "scripts": {
+    "build:shared": "npm --prefix packages/shared run build",
+    "test:shared": "npm --prefix packages/shared test",
+    "test:server": "npm --prefix apps/server test",
+    "dev:server": "npm --prefix apps/server run dev",
+    "dev:admin": "npm --prefix apps/admin-panel run dev",
+    "start:driver": "npm --prefix apps/driver-app run start",
+    "start:public": "npm --prefix apps/public-app run start",
+    "build:admin": "npm --prefix apps/admin-panel run build"
+  }
+}
