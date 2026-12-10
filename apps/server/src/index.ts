@@ -7,7 +7,12 @@ import { createRealtimeServer } from './app.ts';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dataFile = path.resolve(__dirname, '../data/ambulance.db');
 
-const PORT = Number(process.env.PORT ?? 4000);
+const portFlagIdx = process.argv.indexOf('--port');
+const cliPort = portFlagIdx !== -1 ? Number(process.argv[portFlagIdx + 1]) : NaN;
+const PORT =
+  !Number.isNaN(cliPort) && cliPort > 0
+    ? cliPort
+    : Number(process.env.PORT ?? 4000);
 const store = new EmergencyStore(dataFile);
 const { httpServer, io, broadcastState } = createRealtimeServer(store);
 

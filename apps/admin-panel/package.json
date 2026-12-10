@@ -6,6 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
+    "start:vps": "next start -p 7925 -H 127.0.0.1",
     "lint": "eslint"
   },
   "dependencies": {

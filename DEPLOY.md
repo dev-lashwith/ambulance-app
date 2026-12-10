@@ -28,7 +28,9 @@ This guide covers deploying the backend + Next.js Admin Panel on a **Linux VPS u
    - Domain: `ambulance.redignex.in`
    - PHP version: **Pure static**
 2. Open the site settings → **SSL → Let's Encrypt** → Apply & enable **Force HTTPS**.
-3. Open **Config** (Nginx config for `ambulance.redignex.in`) and paste the location blocks from [nginx-ambulance.conf](file:///c:/Users/lashw/Desktop/itd/deploy/aapanel/nginx-ambulance.conf) (above the default `location ~` / static rules so `/socket.io/`, `/api/`, `/health`, and `/` route cleanly).
+3. Open **Config** (Nginx config for `ambulance.redignex.in`):
+   - Remove or comment out aaPanel's default `location ~ .*\.(gif|jpg|jpeg|png|bmp|swf)$` and `location ~ .*\.(js|css)?$` blocks (otherwise Next.js `/_next/static/*.js` and `.css` files will 404).
+   - Paste the location blocks from [nginx-ambulance.conf](file:///c:/Users/lashw/Desktop/itd/deploy/aapanel/nginx-ambulance.conf) so `/socket.io/`, `/api/`, `/health` proxy to `127.0.0.1:7629` and `/` proxies to `127.0.0.1:7925`.
 4. Reload Nginx in aaPanel and verify:
    - `https://ambulance.redignex.in/health` returns `{"ok":true,...}`
    - `https://ambulance.redignex.in` loads the Admin Panel showing **Connected**.
@@ -39,7 +41,7 @@ This guide covers deploying the backend + Next.js Admin Panel on a **Linux VPS u
 
 Both mobile apps are pre-configured to connect to **`https://ambulance.redignex.in`** (`app.json`, `.env`, and `eas.json`):
 - Driver App package: `in.redignex.ambulance.driver`
-- Public App package: `in.redignex.ambulance.public`
+- Public App package: `in.redignex.ambulance.alert`
 
 ### Option A: Local Android APK Build (Gradle)
 From `c:\Users\lashw\Desktop\itd` (requires Android SDK + Java 17):

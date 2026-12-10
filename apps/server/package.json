@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node --watch src/index.ts",
     "start": "node src/index.ts",
+    "start:vps": "node src/index.ts --port 7629",
     "test": "node --test test/*.test.ts"
   },
   "dependencies": {
