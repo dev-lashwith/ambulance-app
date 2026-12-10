@@ -16,10 +16,25 @@ import {
   type RespondDispatchPayload,
   type RoutePoint,
   type ServerStateSnapshot,
+  type SirenPresetId,
   type StartEmergencyPayload,
   type SystemSettings,
   type UpdateLocationPayload,
 } from '@ambulance/shared';
+
+const VALID_SIREN_PRESETS = new Set<SirenPresetId>([
+  'hilo',
+  'wail',
+  'yelp',
+  'chime',
+  'custom',
+]);
+
+function normalizeSirenPreset(value: unknown): SirenPresetId {
+  return typeof value === 'string' && VALID_SIREN_PRESETS.has(value as SirenPresetId)
+    ? (value as SirenPresetId)
+    : 'hilo';
+}
 
 const DEFAULT_AMBULANCES: Array<AmbulanceUnit & { pin: string }> = [
   {
@@ -100,9 +115,19 @@ interface SettingsRow {
   alert_radius_meters: number;
   critical_radius_meters: number;
   stale_timeout_seconds: number;
+  siren_preset: string;
+  custom_siren_url: string;
+  custom_siren_name: string;
   ola_maps_api_key: string;
   ola_maps_client_id: string;
   ola_maps_client_secret: string;
+}
+
+interface CustomSirenRow {
+  file_name: string;
+  mime_type: string;
+  audio_data: Uint8Array;
+  updated_at: string;
 }
 
 function rowToAmbulance(row: AmbulanceRow): AmbulanceUnit {
@@ -227,15 +252,40 @@ export class EmergencyStore {
         alert_radius_meters INTEGER NOT NULL,
         critical_radius_meters INTEGER NOT NULL,
         stale_timeout_seconds INTEGER NOT NULL,
+        siren_preset TEXT NOT NULL DEFAULT 'hilo',
+        custom_siren_url TEXT NOT NULL DEFAULT '',
+        custom_siren_name TEXT NOT NULL DEFAULT '',
         ola_maps_api_key TEXT NOT NULL DEFAULT '',
         ola_maps_client_id TEXT NOT NULL DEFAULT '',
         ola_maps_client_secret TEXT NOT NULL DEFAULT ''
+      );
+      CREATE TABLE IF NOT EXISTS custom_siren (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        file_name TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        audio_data BLOB NOT NULL,
+        updated_at TEXT NOT NULL
       );
     `);
 
     const settingsColumns = this.db
       .prepare(`PRAGMA table_info(settings)`)
       .all() as Array<{ name: string }>;
+    if (!settingsColumns.some((c) => c.name === 'siren_preset')) {
+      this.db.exec(
+        `ALTER TABLE settings ADD COLUMN siren_preset TEXT NOT NULL DEFAULT 'hilo'`
+      );
+    }
+    if (!settingsColumns.some((c) => c.name === 'custom_siren_url')) {
+      this.db.exec(
+        `ALTER TABLE settings ADD COLUMN custom_siren_url TEXT NOT NULL DEFAULT ''`
+      );
+    }
+    if (!settingsColumns.some((c) => c.name === 'custom_siren_name')) {
+      this.db.exec(
+        `ALTER TABLE settings ADD COLUMN custom_siren_name TEXT NOT NULL DEFAULT ''`
+      );
+    }
     if (!settingsColumns.some((c) => c.name === 'ola_maps_api_key')) {
       this.db.exec(
         `ALTER TABLE settings ADD COLUMN ola_maps_api_key TEXT NOT NULL DEFAULT ''`
@@ -274,13 +324,16 @@ export class EmergencyStore {
 
     this.db
       .prepare(
-        `INSERT OR IGNORE INTO settings (id, alert_radius_meters, critical_radius_meters, stale_timeout_seconds, ola_maps_api_key, ola_maps_client_id, ola_maps_client_secret)
-         VALUES (1, ?, ?, ?, ?, ?, ?)`
+        `INSERT OR IGNORE INTO settings (id, alert_radius_meters, critical_radius_meters, stale_timeout_seconds, siren_preset, custom_siren_url, custom_siren_name, ola_maps_api_key, ola_maps_client_id, ola_maps_client_secret)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         DEFAULT_SETTINGS.alertRadiusMeters,
         DEFAULT_SETTINGS.criticalRadiusMeters,
         DEFAULT_SETTINGS.staleTimeoutSeconds,
+        DEFAULT_SETTINGS.sirenPreset ?? 'hilo',
+        DEFAULT_SETTINGS.customSirenUrl ?? '',
+        DEFAULT_SETTINGS.customSirenName ?? '',
         process.env.OLA_MAPS_API_KEY ?? '',
         process.env.OLA_MAPS_CLIENT_ID ?? '',
         process.env.OLA_MAPS_CLIENT_SECRET ?? ''
@@ -311,16 +364,21 @@ export class EmergencyStore {
   private getSettings(): SystemSettings {
     const row = this.db
       .prepare(
-        'SELECT alert_radius_meters, critical_radius_meters, stale_timeout_seconds, ola_maps_api_key, ola_maps_client_id, ola_maps_client_secret FROM settings WHERE id = 1'
+        'SELECT alert_radius_meters, critical_radius_meters, stale_timeout_seconds, siren_preset, custom_siren_url, custom_siren_name, ola_maps_api_key, ola_maps_client_id, ola_maps_client_secret FROM settings WHERE id = 1'
       )
       .get() as SettingsRow | undefined;
     if (!row) return { ...DEFAULT_SETTINGS };
     const clientSecret =
       row.ola_maps_client_secret || process.env.OLA_MAPS_CLIENT_SECRET || '';
+    const customSirenUrl = row.custom_siren_url || '';
+    const preset = normalizeSirenPreset(row.siren_preset);
     return {
       alertRadiusMeters: row.alert_radius_meters,
       criticalRadiusMeters: row.critical_radius_meters,
       staleTimeoutSeconds: row.stale_timeout_seconds,
+      sirenPreset: preset === 'custom' && !customSirenUrl ? 'hilo' : preset,
+      customSirenUrl,
+      customSirenName: row.custom_siren_name || '',
       olaMapsApiKey: row.ola_maps_api_key || process.env.OLA_MAPS_API_KEY || '',
       olaMapsClientId:
         row.ola_maps_client_id || process.env.OLA_MAPS_CLIENT_ID || '',
@@ -736,11 +794,32 @@ export class EmergencyStore {
       partial.olaMapsClientSecret.trim().length > 0
         ? partial.olaMapsClientSecret.trim()
         : creds.clientSecret;
+    const nextCustomSirenUrl =
+      typeof partial.customSirenUrl === 'string'
+        ? partial.customSirenUrl.trim()
+        : current.customSirenUrl ?? '';
+    const nextCustomSirenName =
+      typeof partial.customSirenName === 'string'
+        ? partial.customSirenName.trim()
+        : current.customSirenName ?? '';
+    const candidatePreset =
+      partial.sirenPreset !== undefined
+        ? normalizeSirenPreset(partial.sirenPreset)
+        : current.sirenPreset ?? 'hilo';
+    const nextSirenPreset: SirenPresetId =
+      candidatePreset === 'custom' && !nextCustomSirenUrl
+        ? current.sirenPreset && current.sirenPreset !== 'custom'
+          ? current.sirenPreset
+          : 'hilo'
+        : candidatePreset;
 
     const next: SystemSettings = {
       alertRadiusMeters: nextAlertRadius,
       criticalRadiusMeters: Math.max(nextCriticalRadius, nextAlertRadius),
       staleTimeoutSeconds: nextTimeout,
+      sirenPreset: nextSirenPreset,
+      customSirenUrl: nextCustomSirenUrl,
+      customSirenName: nextCustomSirenName,
       olaMapsApiKey: nextOlaKey,
       olaMapsClientId: nextClientId,
       hasOlaClientSecret: Boolean(nextClientSecret),
@@ -749,19 +828,79 @@ export class EmergencyStore {
     this.db
       .prepare(
         `UPDATE settings
-         SET alert_radius_meters = ?, critical_radius_meters = ?, stale_timeout_seconds = ?, ola_maps_api_key = ?, ola_maps_client_id = ?, ola_maps_client_secret = ?
+         SET alert_radius_meters = ?, critical_radius_meters = ?, stale_timeout_seconds = ?, siren_preset = ?, custom_siren_url = ?, custom_siren_name = ?, ola_maps_api_key = ?, ola_maps_client_id = ?, ola_maps_client_secret = ?
          WHERE id = 1`
       )
       .run(
         next.alertRadiusMeters,
         next.criticalRadiusMeters,
         next.staleTimeoutSeconds,
+        next.sirenPreset ?? 'hilo',
+        next.customSirenUrl ?? '',
+        next.customSirenName ?? '',
         next.olaMapsApiKey ?? '',
         next.olaMapsClientId ?? '',
         nextClientSecret
       );
 
     return next;
+  }
+
+  saveCustomSiren(
+    fileName: string,
+    mimeType: string,
+    data: Uint8Array
+  ): { settings: SystemSettings; updatedAt: string } {
+    const updatedAt = new Date().toISOString();
+    const version = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO custom_siren (id, file_name, mime_type, audio_data, updated_at)
+         VALUES (1, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           file_name = excluded.file_name,
+           mime_type = excluded.mime_type,
+           audio_data = excluded.audio_data,
+           updated_at = excluded.updated_at`
+      )
+      .run(fileName, mimeType, data, updatedAt);
+
+    const settings = this.updateSettings({
+      sirenPreset: 'custom',
+      customSirenUrl: `/api/siren/custom?v=${version}`,
+      customSirenName: fileName,
+    });
+    return { settings, updatedAt };
+  }
+
+  getCustomSiren(): {
+    fileName: string;
+    mimeType: string;
+    data: Uint8Array;
+    updatedAt: string;
+  } | null {
+    const row = this.db
+      .prepare(
+        'SELECT file_name, mime_type, audio_data, updated_at FROM custom_siren WHERE id = 1'
+      )
+      .get() as CustomSirenRow | undefined;
+    if (!row) return null;
+    return {
+      fileName: row.file_name,
+      mimeType: row.mime_type,
+      data: row.audio_data,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  clearCustomSiren(): SystemSettings {
+    this.db.prepare('DELETE FROM custom_siren WHERE id = 1').run();
+    const current = this.getSettings();
+    return this.updateSettings({
+      sirenPreset: current.sirenPreset === 'custom' ? 'hilo' : current.sirenPreset,
+      customSirenUrl: '',
+      customSirenName: '',
+    });
   }
 
   setPublicListenerLocation(socketId: string, lat: number, lng: number): void {

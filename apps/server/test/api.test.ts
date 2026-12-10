@@ -91,6 +91,53 @@ test('HTTP API starts, updates, and ends an emergency with live state sync', asy
     assert.equal(revRes.status, 200);
     const revBody = (await revRes.json()) as { name: string };
     assert.ok(revBody.name.length > 0);
+
+    // Siren preset update + custom audio upload/fetch/delete
+    const presetRes = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sirenPreset: 'wail' }),
+    });
+    assert.equal(presetRes.status, 200);
+    const presetSettings = (await presetRes.json()) as { sirenPreset?: string };
+    assert.equal(presetSettings.sirenPreset, 'wail');
+
+    const sampleBytes = Buffer.from('RIFFtest-audio');
+    const uploadRes = await fetch(`${baseUrl}/api/siren/upload`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fileName: 'alert.wav',
+        mimeType: 'audio/wav',
+        dataBase64: sampleBytes.toString('base64'),
+      }),
+    });
+    assert.equal(uploadRes.status, 201);
+    const uploadSettings = (await uploadRes.json()) as {
+      sirenPreset?: string;
+      customSirenName?: string;
+      customSirenUrl?: string;
+    };
+    assert.equal(uploadSettings.sirenPreset, 'custom');
+    assert.equal(uploadSettings.customSirenName, 'alert.wav');
+    assert.ok(uploadSettings.customSirenUrl?.startsWith('/api/siren/custom?v='));
+
+    const fetchAudioRes = await fetch(`${baseUrl}${uploadSettings.customSirenUrl}`);
+    assert.equal(fetchAudioRes.status, 200);
+    assert.equal(fetchAudioRes.headers.get('content-type'), 'audio/wav');
+    const downloaded = Buffer.from(await fetchAudioRes.arrayBuffer());
+    assert.equal(downloaded.toString(), 'RIFFtest-audio');
+
+    const deleteAudioRes = await fetch(`${baseUrl}/api/siren/custom`, {
+      method: 'DELETE',
+    });
+    assert.equal(deleteAudioRes.status, 200);
+    const clearedSettings = (await deleteAudioRes.json()) as {
+      sirenPreset?: string;
+      customSirenUrl?: string;
+    };
+    assert.equal(clearedSettings.sirenPreset, 'hilo');
+    assert.equal(clearedSettings.customSirenUrl, '');
   } finally {
     await new Promise<void>((resolve, reject) =>
       httpServer.close((err) => (err ? reject(err) : resolve()))

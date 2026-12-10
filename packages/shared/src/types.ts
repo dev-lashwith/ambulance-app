@@ -76,10 +76,44 @@ export interface PublicListenerInfo {
   updatedAt: string;
 }
 
+export type SirenPresetId = 'hilo' | 'wail' | 'yelp' | 'chime' | 'custom';
+
+export interface SirenPresetOption {
+  id: Exclude<SirenPresetId, 'custom'>;
+  label: string;
+  description: string;
+}
+
+export const SIREN_PRESETS: readonly SirenPresetOption[] = [
+  {
+    id: 'hilo',
+    label: 'Hi-Lo (Indian / EU Ambulance)',
+    description: 'Classic alternating two-tone ambulance horn',
+  },
+  {
+    id: 'wail',
+    label: 'Wail (Classic Sweep)',
+    description: 'Smooth rising and falling emergency siren sweep',
+  },
+  {
+    id: 'yelp',
+    label: 'Yelp (Fast Urgent)',
+    description: 'Rapid pulsing urban intersection alert',
+  },
+  {
+    id: 'chime',
+    label: 'Urgent Chime (Soft Alert)',
+    description: 'Triple-pulse attention chime for clear-road warning',
+  },
+] as const;
+
 export interface SystemSettings {
   alertRadiusMeters: number;
   criticalRadiusMeters: number;
   staleTimeoutSeconds: number;
+  sirenPreset?: SirenPresetId;
+  customSirenUrl?: string;
+  customSirenName?: string;
   olaMapsApiKey?: string;
   olaMapsClientId?: string;
   olaMapsClientSecret?: string;
@@ -196,6 +230,9 @@ export const DEFAULT_SETTINGS: SystemSettings = {
   alertRadiusMeters: 1500,
   criticalRadiusMeters: 2500,
   staleTimeoutSeconds: 120,
+  sirenPreset: 'hilo',
+  customSirenUrl: '',
+  customSirenName: '',
   olaMapsApiKey: '',
 };
 

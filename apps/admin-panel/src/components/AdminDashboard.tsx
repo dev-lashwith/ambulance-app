@@ -5,14 +5,17 @@ import { io, type Socket } from "socket.io-client";
 import {
   computeEmergencyAnalytics,
   DEFAULT_SETTINGS,
+  SIREN_PRESETS,
   SOCKET_EVENTS,
   type AmbulanceUnit,
   type EmergencyIncident,
   type EmergencySeverity,
   type ServerStateSnapshot,
+  type SirenPresetId,
   type SystemSettings,
 } from "@ambulance/shared";
 import { LiveOlaMap } from "./LiveOlaMap";
+import { startSirenPreview } from "../lib/sirenPreview";
 
 const ENV_SERVER_URL = process.env.NEXT_PUBLIC_SERVER_URL;
 
@@ -74,6 +77,13 @@ export function AdminDashboard() {
   const [olaApiKeyInput, setOlaApiKeyInput] = useState("");
   const [olaClientIdInput, setOlaClientIdInput] = useState("");
   const [olaClientSecretInput, setOlaClientSecretInput] = useState("");
+  const [sirenPresetInput, setSirenPresetInput] = useState<SirenPresetId>(
+    DEFAULT_SETTINGS.sirenPreset ?? "hilo"
+  );
+  const [previewingSiren, setPreviewingSiren] = useState(false);
+  const [sirenUploading, setSirenUploading] = useState(false);
+  const [sirenStatusMsg, setSirenStatusMsg] = useState("");
+  const previewStopRef = useRef<(() => void) | null>(null);
   const [settingsSavedMsg, setSettingsSavedMsg] = useState("");
 
   // Add ambulance form
@@ -117,6 +127,7 @@ export function AdminDashboard() {
         setTimeoutInput(String(data.settings.staleTimeoutSeconds));
         setOlaApiKeyInput(data.settings.olaMapsApiKey ?? "");
         setOlaClientIdInput(data.settings.olaMapsClientId ?? "");
+        setSirenPresetInput(data.settings.sirenPreset ?? "hilo");
         if (data.ambulances[0]?.id) {
           setDispatchUnitId(data.ambulances[0].id);
         }
@@ -143,6 +154,8 @@ export function AdminDashboard() {
 
     return () => {
       active = false;
+      previewStopRef.current?.();
+      previewStopRef.current = null;
       socket.disconnect();
     };
   }, []);
@@ -233,6 +246,7 @@ export function AdminDashboard() {
       alertRadiusMeters: Number(radiusInput),
       criticalRadiusMeters: Number(criticalRadiusInput),
       staleTimeoutSeconds: Number(timeoutInput),
+      sirenPreset: sirenPresetInput,
       olaMapsApiKey: olaApiKeyInput.trim(),
       olaMapsClientId: olaClientIdInput.trim(),
       olaMapsClientSecret: olaClientSecretInput.trim() || undefined,
@@ -245,6 +259,105 @@ export function AdminDashboard() {
     if (res.ok) {
       setSettingsSavedMsg("Settings saved and sent to mobile apps");
       setTimeout(() => setSettingsSavedMsg(""), 3000);
+    }
+  };
+
+  const handleToggleSirenPreview = () => {
+    if (previewingSiren) {
+      previewStopRef.current?.();
+      previewStopRef.current = null;
+      setPreviewingSiren(false);
+      return;
+    }
+    const customPath = snapshot.settings.customSirenUrl;
+    const customFullUrl = customPath
+      ? customPath.startsWith("http")
+        ? customPath
+        : `${serverUrl}${customPath}`
+      : undefined;
+    previewStopRef.current = startSirenPreview(sirenPresetInput, customFullUrl);
+    setPreviewingSiren(true);
+  };
+
+  const handleApplySirenPreset = async (nextPreset: SirenPresetId) => {
+    setSirenPresetInput(nextPreset);
+    if (previewingSiren) {
+      previewStopRef.current?.();
+      previewStopRef.current = null;
+      setPreviewingSiren(false);
+    }
+    const res = await fetch(`${serverUrl}/api/settings`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sirenPreset: nextPreset }),
+    });
+    if (res.ok) {
+      setSirenStatusMsg("Active siren sound updated on all Public Apps.");
+      setTimeout(() => setSirenStatusMsg(""), 3000);
+    }
+  };
+
+  const handleUploadCustomSiren = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    const MAX_BYTES = 5 * 1024 * 1024;
+    if (file.size > MAX_BYTES) {
+      setSirenStatusMsg("Audio file must be 5 MB or smaller.");
+      return;
+    }
+
+    setSirenUploading(true);
+    setSirenStatusMsg("");
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result ?? ""));
+        reader.onerror = () => reject(new Error("Could not read file"));
+        reader.readAsDataURL(file);
+      });
+
+      const res = await fetch(`${serverUrl}/api/siren/upload`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fileName: file.name,
+          mimeType: file.type || "audio/mpeg",
+          dataBase64: dataUrl,
+        }),
+      });
+
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        setSirenStatusMsg(
+          err.error || `Upload failed (${res.status}). Try a smaller audio file.`
+        );
+        return;
+      }
+
+      setSirenPresetInput("custom");
+      setSirenStatusMsg(
+        `Uploaded "${file.name}" and activated on all Public Apps.`
+      );
+      setTimeout(() => setSirenStatusMsg(""), 4000);
+    } catch {
+      setSirenStatusMsg("Upload failed. Check connection to server.");
+    } finally {
+      setSirenUploading(false);
+    }
+  };
+
+  const handleRemoveCustomSiren = async () => {
+    const res = await fetch(`${serverUrl}/api/siren/custom`, {
+      method: "DELETE",
+    });
+    if (res.ok) {
+      setSirenPresetInput("hilo");
+      setSirenStatusMsg("Custom siren removed. Switched back to Hi-Lo.");
+      setTimeout(() => setSirenStatusMsg(""), 3000);
     }
   };
 
@@ -766,6 +879,94 @@ export function AdminDashboard() {
                   className="mt-1 w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900"
                 />
               </label>
+            </div>
+
+            <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold text-slate-800">
+                    Public App Siren Sound
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Active:{" "}
+                    <span className="font-medium text-slate-700">
+                      {snapshot.settings.sirenPreset === "custom"
+                        ? snapshot.settings.customSirenName || "Custom Audio"
+                        : SIREN_PRESETS.find(
+                            (p) =>
+                              p.id ===
+                              (snapshot.settings.sirenPreset ?? "hilo")
+                          )?.label ?? "Hi-Lo"}
+                    </span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleToggleSirenPreview}
+                  className={`rounded-md border px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                    previewingSiren
+                      ? "border-red-300 bg-red-50 text-red-700"
+                      : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  {previewingSiren ? "Stop Preview" : "Preview Sound"}
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <select
+                  value={sirenPresetInput}
+                  onChange={(e) =>
+                    void handleApplySirenPreset(e.target.value as SirenPresetId)
+                  }
+                  className="flex-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
+                >
+                  {SIREN_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                    </option>
+                  ))}
+                  {snapshot.settings.customSirenUrl ? (
+                    <option value="custom">
+                      Custom:{" "}
+                      {snapshot.settings.customSirenName || "Uploaded Audio"}
+                    </option>
+                  ) : null}
+                </select>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <label className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 cursor-pointer">
+                  <span>
+                    {sirenUploading
+                      ? "Uploading..."
+                      : "Upload Custom (.mp3 / .wav)"}
+                  </span>
+                  <input
+                    type="file"
+                    accept="audio/*"
+                    disabled={sirenUploading}
+                    onChange={(e) => void handleUploadCustomSiren(e)}
+                    className="hidden"
+                  />
+                </label>
+
+                {snapshot.settings.customSirenUrl ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleRemoveCustomSiren()}
+                    className="text-[11px] font-medium text-red-600 hover:text-red-700 cursor-pointer"
+                  >
+                    Remove Custom
+                  </button>
+                ) : null}
+              </div>
+
+              {sirenStatusMsg ? (
+                <p className="text-[11px] font-medium text-emerald-700">
+                  {sirenStatusMsg}
+                </p>
+              ) : null}
             </div>
 
             <button

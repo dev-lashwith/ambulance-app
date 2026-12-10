@@ -89,7 +89,7 @@ export function createRealtimeServer(store: EmergencyStore) {
   const app = express();
   app.set('trust proxy', 1);
   app.use(cors({ origin: '*' }));
-  app.use(express.json());
+  app.use(express.json({ limit: '8mb' }));
 
   const httpServer = http.createServer(app);
   const io = new SocketIOServer(httpServer, {
@@ -652,6 +652,60 @@ export function createRealtimeServer(store: EmergencyStore) {
   app.patch('/api/settings', (req, res) => {
     cachedOlaToken = null;
     const updated = store.updateSettings(req.body as Partial<SystemSettings>);
+    broadcastState();
+    res.json(updated);
+  });
+
+  app.get('/api/siren/custom', (_req, res) => {
+    const custom = store.getCustomSiren();
+    if (!custom) {
+      res.status(404).json({ error: 'No custom siren uploaded' });
+      return;
+    }
+    res.setHeader('Content-Type', custom.mimeType || 'audio/mpeg');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.setHeader('Content-Length', String(custom.data.byteLength));
+    res.send(Buffer.from(custom.data));
+  });
+
+  app.post('/api/siren/upload', (req, res) => {
+    const body = req.body as {
+      fileName?: string;
+      mimeType?: string;
+      dataBase64?: string;
+    };
+    const rawBase64 = typeof body?.dataBase64 === 'string' ? body.dataBase64.trim() : '';
+    const cleanedBase64 = rawBase64.includes(',')
+      ? rawBase64.slice(rawBase64.indexOf(',') + 1)
+      : rawBase64;
+    if (!cleanedBase64) {
+      res.status(400).json({ error: 'Audio dataBase64 is required' });
+      return;
+    }
+    const bytes = Buffer.from(cleanedBase64, 'base64');
+    const MAX_AUDIO_BYTES = 5 * 1024 * 1024;
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_AUDIO_BYTES) {
+      res.status(400).json({
+        error: 'Audio file must be between 1 byte and 5 MB',
+      });
+      return;
+    }
+    const safeMime =
+      typeof body?.mimeType === 'string' && body.mimeType.startsWith('audio/')
+        ? body.mimeType
+        : 'audio/mpeg';
+    const safeName =
+      typeof body?.fileName === 'string' && body.fileName.trim()
+        ? body.fileName.trim().slice(0, 120)
+        : 'custom-siren.mp3';
+
+    const saved = store.saveCustomSiren(safeName, safeMime, bytes);
+    broadcastState();
+    res.status(201).json(saved.settings);
+  });
+
+  app.delete('/api/siren/custom', (_req, res) => {
+    const updated = store.clearCustomSiren();
     broadcastState();
     res.json(updated);
   });
